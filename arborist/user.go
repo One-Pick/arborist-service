@@ -113,7 +113,7 @@ func userWithName(db *sqlx.DB, name string) (*UserFromQuery, error) {
 					WHERE usr_policy.usr_id = usr.id
 					UNION
 					SELECT policy.name AS name, usr_grp.expires_at AS expires_at
-					FROM usr_grp
+					FROM usr_groups(usr.id) AS usr_grp
 					INNER JOIN grp_policy ON grp_policy.grp_id = usr_grp.grp_id
 					INNER JOIN policy ON policy.id = grp_policy.policy_id
 					WHERE usr_grp.usr_id = usr.id
@@ -126,7 +126,7 @@ func userWithName(db *sqlx.DB, name string) (*UserFromQuery, error) {
 				) AS all_policies
 			) AS policies
 		FROM usr
-		LEFT JOIN usr_grp ON usr_grp.usr_id = usr.id
+		LEFT JOIN usr_groups(usr.id) AS usr_grp ON TRUE
 		LEFT JOIN grp ON (
 			grp.id = usr_grp.grp_id OR grp.name IN ($2, $3)
 		)
@@ -207,7 +207,7 @@ func listUsersFromDb(db *sqlx.DB) ([]UserFromQuery, error) {
 				WHERE usr_policy.usr_id = usr.id
 			) AS policies
 		FROM usr
-		LEFT JOIN usr_grp ON usr.id = usr_grp.usr_id
+		LEFT JOIN usr_groups(usr.id) AS usr_grp ON TRUE
 		LEFT JOIN grp ON grp.id = usr_grp.grp_id
 		GROUP BY usr.id
 	`

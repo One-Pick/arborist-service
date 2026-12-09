@@ -1320,6 +1320,43 @@ paths:
           description: successfully revoked
         404:
           description: group not found
+  /group/{groupName}/subgroup/{subgroupName}:
+    parameters:
+      - in: path
+        name: groupName
+        required: true
+        schema:
+          type: string
+        description: the group that gains a subgroup
+      - in: path
+        name: subgroupName
+        required: true
+        schema:
+          type: string
+        description: the group that becomes part of `groupName`
+    put:
+      tags:
+        - group
+      description: >-
+        Make `subgroupName` a subgroup of `groupName`: the people in it are in `groupName` too, and so are the
+        people in its own subgroups. Safe to repeat. A membership that expires ends the access it gives through
+        every group above it. The built-in groups `anonymous` and `logged-in` cannot be part of a hierarchy.
+      responses:
+        204:
+          description: the group is a subgroup
+        400:
+          description: the link would make a cycle or a chain of more than 8 links, or involves a built-in group
+        404:
+          description: one of the groups does not exist
+    delete:
+      tags:
+        - group
+      description: Take `subgroupName` out of `groupName`. Safe to repeat.
+      responses:
+        204:
+          description: the group is not a subgroup (any more)
+        404:
+          description: one of the groups does not exist
   /group/{groupName}/user:
     parameters:
       - in: path
@@ -1689,6 +1726,8 @@ components:
           example: 'user@example.net'
         groups:
           type: array
+          description: >-
+            The groups the user is in, directly or through a subgroup (the groups above the ones they were added to).
           items:
             type: string
             example: 'group'
@@ -1747,6 +1786,10 @@ components:
           example: 'example_group'
         users:
           type: array
+          description: >-
+            The people added to this group itself. People who are in it only through a subgroup are not listed
+            (the user's own `groups` shows them), so that reading a group and writing it back with `PUT /group`
+            does not make them direct members.
           items:
             type: string
             example: 'username'
@@ -1755,6 +1798,16 @@ components:
           items:
             type: string
             example: 'policy'
+        subgroups:
+          type: array
+          description: >-
+            Groups directly inside this one. The people in a subgroup are in this group too, so the policies
+            granted to this group reach them, however deep the chain (at most 8 links). Optional on create;
+            on `PUT /group` they replace the group's subgroups (an empty list removes them all), and when left out (or
+            `null`) they stay as they are. Always listed when a group is read.
+          items:
+            type: string
+            example: 'subgroup'
     Unauthenticated:
       type: object
       properties:
