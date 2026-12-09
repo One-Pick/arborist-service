@@ -14,7 +14,10 @@ const AnonymousGroup = "anonymous"
 const LoggedInGroup = "logged-in"
 
 type Group struct {
-	Name     string   `json:"name"`
+	Name string `json:"name"`
+	// Users are the people added to this group itself, not those who are in it only through a subgroup (a
+	// user's own `groups` lists those). It stays direct because `PUT /group` replaces it: reading a group and
+	// writing it back must not turn inherited members into direct ones.
 	Users    []string `json:"users"`
 	Policies []string `json:"policies"`
 	// Subgroups are the groups directly inside this one: their members are in this group too, so its

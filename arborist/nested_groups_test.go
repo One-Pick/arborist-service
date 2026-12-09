@@ -291,6 +291,9 @@ func TestNestedGroups(t *testing.T) {
 		env.group("ng_y", "")
 		env.group("ng_top", `, "subgroups": ["ng_x", "ng_y"]`)
 		assert.Equal(t, []string{"ng_x", "ng_y"}, env.readGroup("ng_top").Subgroups)
+		env.join("ng_alice", "ng_x", "")
+		assert.Empty(t, env.readGroup("ng_top").Users, "users are the group's own, not those of its subgroups")
+		assert.Equal(t, []string{"ng_alice"}, env.readGroup("ng_x").Users)
 		assert.Empty(t, env.readGroup("ng_x").Subgroups)
 
 		var listed struct {
