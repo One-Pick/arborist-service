@@ -1726,6 +1726,8 @@ components:
           example: 'user@example.net'
         groups:
           type: array
+          description: >-
+            The groups the user is in, directly or through a subgroup (the groups above the ones they were added to).
           items:
             type: string
             example: 'group'

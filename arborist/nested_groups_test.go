@@ -181,6 +181,17 @@ func TestNestedGroups(t *testing.T) {
 			policies = append(policies, binding.Policy)
 		}
 		assert.Contains(t, policies, "ng_policy")
+		// So do the groups: the ones above hers are hers too.
+		assert.Subset(t, alice.Groups, []string{"ng_leaf", "ng_mid", "ng_top"})
+		var listed struct {
+			Users []arborist.User `json:"users"`
+		}
+		require.NoError(t, json.Unmarshal(env.send("GET", "/user", "", http.StatusOK), &listed))
+		for _, user := range listed.Users {
+			if user.Name == "ng_alice" {
+				assert.ElementsMatch(t, []string{"ng_leaf", "ng_mid", "ng_top"}, user.Groups)
+			}
+		}
 
 		// A policy on the middle group reaches the leaf and not the top; access never flows down.
 		env.send("POST", "/user", `{"name": "ng_carol"}`, http.StatusCreated)
