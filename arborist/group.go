@@ -19,7 +19,7 @@ type Group struct {
 	Policies []string `json:"policies"`
 	// Subgroups are the groups directly inside this one: their members are in this group too, so its
 	// policies reach them. Sent on create, they are the links to make; sent on overwrite, they replace the
-	// group's links; left out on overwrite, the links stay as they are.
+	// group's links (an empty list clears them); left out (or null) on overwrite, the links stay as they are.
 	Subgroups []string `json:"subgroups"`
 }
 
@@ -60,12 +60,13 @@ type GroupFromQuery struct {
 
 func (groupFromQuery *GroupFromQuery) standardize() Group {
 	group := Group{
-		Name:     groupFromQuery.Name,
-		Users:    groupFromQuery.Users,
-		Policies: groupFromQuery.Policies,
+		Name:      groupFromQuery.Name,
+		Users:     groupFromQuery.Users,
+		Policies:  groupFromQuery.Policies,
+		Subgroups: groupFromQuery.Subgroups,
 	}
-	if len(groupFromQuery.Subgroups) > 0 {
-		group.Subgroups = groupFromQuery.Subgroups
+	if group.Subgroups == nil {
+		group.Subgroups = []string{}
 	}
 	return group
 }
@@ -77,8 +78,7 @@ func groupWithName(db *sqlx.DB, name string) (*GroupFromQuery, error) {
 			array_remove(array_agg(DISTINCT LOWER(usr.name)), NULL) AS users,
 			array_remove(array_agg(DISTINCT policy.name), NULL) AS policies,
 			ARRAY(
-				SELECT subgroup.name
-				FROM grp_grp
+				SELECT subgroup.name FROM grp_grp
 				JOIN grp AS subgroup ON subgroup.id = grp_grp.subgroup_id
 				WHERE grp_grp.supergroup_id = grp.id
 				ORDER BY subgroup.name
@@ -110,14 +110,17 @@ func listGroupsFromDb(db *sqlx.DB) ([]GroupFromQuery, error) {
 			grp.name,
 			array_remove(array_agg(DISTINCT LOWER(usr.name)), NULL) as users,
 			array_remove(array_agg(DISTINCT policy.name), NULL) AS policies,
-			array_remove(array_agg(DISTINCT subgroup.name), NULL) AS subgroups
+			ARRAY(
+				SELECT subgroup.name FROM grp_grp
+				JOIN grp AS subgroup ON subgroup.id = grp_grp.subgroup_id
+				WHERE grp_grp.supergroup_id = grp.id
+				ORDER BY subgroup.name
+			) AS subgroups
 		FROM grp
 		LEFT JOIN usr_grp ON grp.id = usr_grp.grp_id
 		LEFT JOIN usr ON usr.id = usr_grp.usr_id
 		LEFT JOIN grp_policy ON grp.id = grp_policy.grp_id
 		LEFT JOIN policy ON policy.id = grp_policy.policy_id
-		LEFT JOIN grp_grp ON grp_grp.supergroup_id = grp.id
-		LEFT JOIN grp AS subgroup ON subgroup.id = grp_grp.subgroup_id
 		GROUP BY grp.id
 	`
 	groups := []GroupFromQuery{}
@@ -343,43 +346,37 @@ func subgroupLinkError(err error, supergroup string, subgroup string) *ErrorResp
 	return newErrorResponse(msg, 500, &err)
 }
 
-// addSubgroup makes `subgroup` part of `supergroup`. Safe to repeat.
+// addSubgroup makes `subgroup` part of `supergroup`. Safe to repeat. A deadlock with a concurrent change of
+// either group is retried, like every other group write.
 func addSubgroup(db *sqlx.DB, supergroup string, subgroup string) *ErrorResponse {
-	tx, err := db.Beginx()
-	if err != nil {
-		msg := fmt.Sprintf("couldn't open database transaction: %s", err.Error())
-		return newErrorResponse(msg, 500, &err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	ids := []struct {
-		ID   int    `db:"id"`
-		Name string `db:"name"`
-	}{}
-	if err := tx.Select(&ids, "SELECT id, name FROM grp WHERE name IN ($1, $2)", supergroup, subgroup); err != nil {
-		return newErrorResponse("group query failed", 500, &err)
-	}
-	found := map[string]int{}
-	for _, row := range ids {
-		found[row.Name] = row.ID
-	}
-	for _, name := range []string{supergroup, subgroup} {
-		if _, ok := found[name]; !ok {
-			msg := fmt.Sprintf("failed to add subgroup: group does not exist: %s", name)
-			return newErrorResponse(msg, 404, nil)
+	return transactify(db, func(tx *sqlx.Tx) *ErrorResponse {
+		ids := []struct {
+			ID   int    `db:"id"`
+			Name string `db:"name"`
+		}{}
+		if err := tx.Select(&ids, "SELECT id, name FROM grp WHERE name IN ($1, $2)", supergroup, subgroup); err != nil {
+			return newErrorResponse("group query failed", 500, &err)
 		}
-	}
-	_, err = tx.Exec(
-		"INSERT INTO grp_grp(supergroup_id, subgroup_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-		found[supergroup],
-		found[subgroup],
-	)
-	if err != nil {
-		return subgroupLinkError(err, supergroup, subgroup)
-	}
-	if err := tx.Commit(); err != nil {
-		return newErrorResponse("failed to commit subgroup", 500, &err)
-	}
-	return nil
+		found := map[string]int{}
+		for _, row := range ids {
+			found[row.Name] = row.ID
+		}
+		for _, name := range []string{supergroup, subgroup} {
+			if _, ok := found[name]; !ok {
+				msg := fmt.Sprintf("failed to add subgroup: group does not exist: %s", name)
+				return newErrorResponse(msg, 404, nil)
+			}
+		}
+		_, err := tx.Exec(
+			"INSERT INTO grp_grp(supergroup_id, subgroup_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+			found[supergroup],
+			found[subgroup],
+		)
+		if err != nil {
+			return subgroupLinkError(err, supergroup, subgroup)
+		}
+		return nil
+	})
 }
 
 // removeSubgroup takes `subgroup` out of `supergroup`. Safe to repeat.

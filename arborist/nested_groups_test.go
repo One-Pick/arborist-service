@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -302,6 +303,17 @@ func TestNestedGroups(t *testing.T) {
 		env.send("PUT", "/group", `{"name": "ng_top", "subgroups": []}`, http.StatusCreated)
 		assert.Empty(t, env.readGroup("ng_top").Subgroups)
 
+		// What a Go caller sends: an empty list clears the links, no list (nil) leaves them.
+		env.send("PUT", "/group", `{"name": "ng_top", "subgroups": ["ng_x", "ng_y"]}`, http.StatusCreated)
+		keep, err := json.Marshal(arborist.Group{Name: "ng_top"})
+		require.NoError(t, err)
+		env.send("PUT", "/group", string(keep), http.StatusCreated)
+		assert.ElementsMatch(t, []string{"ng_x", "ng_y"}, env.readGroup("ng_top").Subgroups)
+		clear, err := json.Marshal(arborist.Group{Name: "ng_top", Subgroups: []string{}})
+		require.NoError(t, err)
+		env.send("PUT", "/group", string(clear), http.StatusCreated)
+		assert.Equal(t, []string{}, env.readGroup("ng_top").Subgroups, "a group without subgroups says so")
+
 		// A create that names a group that is not there, or a cycle, makes nothing.
 		for _, body := range []string{
 			`{"name": "ng_new", "subgroups": ["ng_nope"]}`,
@@ -316,4 +328,36 @@ func TestNestedGroups(t *testing.T) {
 		assert.True(t, strings.Contains(strings.Join(env.readGroup("ng_x").Subgroups, ","), "ng_top"))
 	})
 
+	t.Run("ConcurrentLinksAndOverwritesOfOneParentAreRetriedNotFailed", func(t *testing.T) {
+		env := newNestedEnv(t)
+		env.group("ng_top", "")
+		const n = 8
+		for i := 0; i < n; i++ {
+			env.group(fmt.Sprintf("ng_s%d", i), "")
+		}
+		codes := make(chan int, 2*n)
+		var wg sync.WaitGroup
+		do := func(method, path, body string) {
+			defer wg.Done()
+			req, err := http.NewRequest(method, path, bytes.NewBufferString(body))
+			if err != nil {
+				codes <- -1
+				return
+			}
+			w := httptest.NewRecorder()
+			env.handler.ServeHTTP(w, req)
+			codes <- w.Code
+		}
+		for i := 0; i < n; i++ {
+			wg.Add(2)
+			go do("PUT", fmt.Sprintf("/group/ng_top/subgroup/ng_s%d", i), "")
+			go do("PUT", "/group", `{"name": "ng_top", "policies": ["ng_policy"]}`)
+		}
+		wg.Wait()
+		close(codes)
+		for code := range codes {
+			assert.Less(t, code, 300, "no request fails on a deadlock")
+		}
+		assert.Len(t, env.readGroup("ng_top").Subgroups, n)
+	})
 }

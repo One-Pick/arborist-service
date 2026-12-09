@@ -1797,7 +1797,8 @@ components:
           description: >-
             Groups directly inside this one. The people in a subgroup are in this group too, so the policies
             granted to this group reach them, however deep the chain (at most 8 links). Optional on create;
-            on `PUT /group` they replace the group's subgroups, and when left out they stay as they are.
+            on `PUT /group` they replace the group's subgroups (an empty list removes them all), and when left out (or
+            `null`) they stay as they are. Always listed when a group is read.
           items:
             type: string
             example: 'subgroup'
