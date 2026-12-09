@@ -234,7 +234,7 @@ func authorizeUser(request *AuthRequest) (*AuthResponse, error) {
 					WHERE LOWER(usr.name) = $1 AND (usr_policy.expires_at IS NULL OR NOW() < usr_policy.expires_at)
 					UNION
 					SELECT grp_policy.policy_id FROM usr
-					INNER JOIN usr_grp ON usr_grp.usr_id = usr.id
+					INNER JOIN usr_groups(usr.id) AS usr_grp ON TRUE
 					INNER JOIN grp_policy ON grp_policy.grp_id = usr_grp.grp_id
 					WHERE LOWER(usr.name) = $1 AND (usr_grp.expires_at IS NULL OR NOW() < usr_grp.expires_at)
 					UNION
@@ -278,7 +278,7 @@ func authorizeUser(request *AuthRequest) (*AuthResponse, error) {
 					WHERE LOWER(usr.name) = $1 AND (usr_policy.expires_at IS NULL OR NOW() < usr_policy.expires_at)
 					UNION
 					SELECT grp_policy.policy_id FROM usr
-					INNER JOIN usr_grp ON usr_grp.usr_id = usr.id
+					INNER JOIN usr_groups(usr.id) AS usr_grp ON TRUE
 					INNER JOIN grp_policy ON grp_policy.grp_id = usr_grp.grp_id
 					WHERE LOWER(usr.name) = $1 AND (usr_grp.expires_at IS NULL OR NOW() < usr_grp.expires_at)
 					UNION
@@ -485,10 +485,9 @@ func authorizedResources(db *sqlx.DB, request *AuthRequest) ([]ResourceFromQuery
 				WHERE LOWER(usr.name) = $1 AND (usr_policy.expires_at IS NULL OR NOW() < usr_policy.expires_at)
 				UNION
 				SELECT grp_policy.policy_id
-				FROM grp
-				JOIN grp_policy ON grp_policy.grp_id = grp.id
-				JOIN usr_grp ON usr_grp.grp_id = grp.id
-				JOIN usr ON usr.id = usr_grp.usr_id
+				FROM usr
+				JOIN usr_groups(usr.id) AS usr_grp ON TRUE
+				JOIN grp_policy ON grp_policy.grp_id = usr_grp.grp_id
 				WHERE LOWER(usr.name) = $1 AND (usr_grp.expires_at IS NULL OR NOW() < usr_grp.expires_at)
 				UNION
 				SELECT grp_policy.policy_id
@@ -543,10 +542,9 @@ func authorizedResources(db *sqlx.DB, request *AuthRequest) ([]ResourceFromQuery
 				WHERE client.external_client_id = $2
 				UNION
 				SELECT grp_policy.policy_id
-				FROM grp
-				JOIN grp_policy ON grp_policy.grp_id = grp.id
-				JOIN usr_grp ON usr_grp.grp_id = grp.id
-				JOIN usr ON usr.id = usr_grp.usr_id
+				FROM usr
+				JOIN usr_groups(usr.id) AS usr_grp ON TRUE
+				JOIN grp_policy ON grp_policy.grp_id = usr_grp.grp_id
 				WHERE LOWER(usr.name) = $1 AND (usr_grp.expires_at IS NULL OR NOW() < usr_grp.expires_at)
 			) policies
 			LEFT JOIN policy_resource ON policy_resource.policy_id = policies.policy_id
@@ -641,7 +639,7 @@ func authMappingForUser(db *sqlx.DB, username string) (AuthMapping, *ErrorRespon
 			WHERE LOWER(usr.name) = $1 AND (usr_policy.expires_at IS NULL OR NOW() < usr_policy.expires_at)
 			UNION
 			SELECT grp_policy.policy_id FROM usr
-			INNER JOIN usr_grp ON usr_grp.usr_id = usr.id
+			INNER JOIN usr_groups(usr.id) AS usr_grp ON TRUE
 			INNER JOIN grp_policy ON grp_policy.grp_id = usr_grp.grp_id
 			WHERE LOWER(usr.name) = $1 AND (usr_grp.expires_at IS NULL OR NOW() < usr_grp.expires_at)
 			UNION

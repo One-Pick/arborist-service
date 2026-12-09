@@ -1320,6 +1320,43 @@ paths:
           description: successfully revoked
         404:
           description: group not found
+  /group/{groupName}/subgroup/{subgroupName}:
+    parameters:
+      - in: path
+        name: groupName
+        required: true
+        schema:
+          type: string
+        description: the group that gains a subgroup
+      - in: path
+        name: subgroupName
+        required: true
+        schema:
+          type: string
+        description: the group that becomes part of `groupName`
+    put:
+      tags:
+        - group
+      description: >-
+        Make `subgroupName` a subgroup of `groupName`: the people in it are in `groupName` too, and so are the
+        people in its own subgroups. Safe to repeat. A membership that expires ends the access it gives through
+        every group above it. The built-in groups `anonymous` and `logged-in` cannot be part of a hierarchy.
+      responses:
+        204:
+          description: the group is a subgroup
+        400:
+          description: the link would make a cycle or a chain of more than 8 links, or involves a built-in group
+        404:
+          description: one of the groups does not exist
+    delete:
+      tags:
+        - group
+      description: Take `subgroupName` out of `groupName`. Safe to repeat.
+      responses:
+        204:
+          description: the group is not a subgroup (any more)
+        404:
+          description: one of the groups does not exist
   /group/{groupName}/user:
     parameters:
       - in: path
@@ -1755,6 +1792,15 @@ components:
           items:
             type: string
             example: 'policy'
+        subgroups:
+          type: array
+          description: >-
+            Groups directly inside this one. The people in a subgroup are in this group too, so the policies
+            granted to this group reach them, however deep the chain (at most 8 links). Optional on create;
+            on `PUT /group` they replace the group's subgroups, and when left out they stay as they are.
+          items:
+            type: string
+            example: 'subgroup'
     Unauthenticated:
       type: object
       properties:

@@ -113,7 +113,7 @@ func userWithName(db *sqlx.DB, name string) (*UserFromQuery, error) {
 					WHERE usr_policy.usr_id = usr.id
 					UNION
 					SELECT policy.name AS name, usr_grp.expires_at AS expires_at
-					FROM usr_grp
+					FROM usr_groups(usr.id) AS usr_grp
 					INNER JOIN grp_policy ON grp_policy.grp_id = usr_grp.grp_id
 					INNER JOIN policy ON policy.id = grp_policy.policy_id
 					WHERE usr_grp.usr_id = usr.id

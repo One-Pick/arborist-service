@@ -3,6 +3,7 @@ package arborist
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jmoiron/sqlx"
@@ -16,6 +17,10 @@ type Group struct {
 	Name     string   `json:"name"`
 	Users    []string `json:"users"`
 	Policies []string `json:"policies"`
+	// Subgroups are the groups directly inside this one: their members are in this group too, so its
+	// policies reach them. Sent on create, they are the links to make; sent on overwrite, they replace the
+	// group's links; left out on overwrite, the links stay as they are.
+	Subgroups []string `json:"subgroups,omitempty"`
 }
 
 func (group *Group) UnmarshalJSON(data []byte) error {
@@ -25,8 +30,9 @@ func (group *Group) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	optionalFields := map[string]struct{}{
-		"users":    {},
-		"policies": {},
+		"users":     {},
+		"policies":  {},
+		"subgroups": {},
 	}
 	err = validateJSON("group", group, fields, optionalFields)
 	if err != nil {
@@ -46,9 +52,10 @@ func (group *Group) UnmarshalJSON(data []byte) error {
 }
 
 type GroupFromQuery struct {
-	Name     string         `db:"name"`
-	Users    pq.StringArray `db:"users"`
-	Policies pq.StringArray `db:"policies"`
+	Name      string         `db:"name"`
+	Users     pq.StringArray `db:"users"`
+	Policies  pq.StringArray `db:"policies"`
+	Subgroups pq.StringArray `db:"subgroups"`
 }
 
 func (groupFromQuery *GroupFromQuery) standardize() Group {
@@ -56,6 +63,9 @@ func (groupFromQuery *GroupFromQuery) standardize() Group {
 		Name:     groupFromQuery.Name,
 		Users:    groupFromQuery.Users,
 		Policies: groupFromQuery.Policies,
+	}
+	if len(groupFromQuery.Subgroups) > 0 {
+		group.Subgroups = groupFromQuery.Subgroups
 	}
 	return group
 }
@@ -65,12 +75,15 @@ func groupWithName(db *sqlx.DB, name string) (*GroupFromQuery, error) {
 		SELECT
 			grp.name,
 			array_remove(array_agg(DISTINCT LOWER(usr.name)), NULL) AS users,
-			array_remove(array_agg(DISTINCT policy.name), NULL) AS policies
+			array_remove(array_agg(DISTINCT policy.name), NULL) AS policies,
+			array_remove(array_agg(DISTINCT subgroup.name), NULL) AS subgroups
 		FROM grp
 		LEFT JOIN grp_policy ON grp_policy.grp_id = grp.id
 		LEFT JOIN policy ON policy.id = grp_policy.policy_id
 		LEFT JOIN usr_grp ON usr_grp.grp_id = grp.id
 		LEFT JOIN usr ON usr.id = usr_grp.usr_id
+		LEFT JOIN grp_grp ON grp_grp.supergroup_id = grp.id
+		LEFT JOIN grp AS subgroup ON subgroup.id = grp_grp.subgroup_id
 		WHERE grp.name = $1
 		GROUP BY grp.id
 		LIMIT 1
@@ -92,12 +105,15 @@ func listGroupsFromDb(db *sqlx.DB) ([]GroupFromQuery, error) {
 		SELECT
 			grp.name,
 			array_remove(array_agg(DISTINCT LOWER(usr.name)), NULL) as users,
-			array_remove(array_agg(DISTINCT policy.name), NULL) AS policies
+			array_remove(array_agg(DISTINCT policy.name), NULL) AS policies,
+			array_remove(array_agg(DISTINCT subgroup.name), NULL) AS subgroups
 		FROM grp
 		LEFT JOIN usr_grp ON grp.id = usr_grp.grp_id
 		LEFT JOIN usr ON usr.id = usr_grp.usr_id
 		LEFT JOIN grp_policy ON grp.id = grp_policy.grp_id
 		LEFT JOIN policy ON policy.id = grp_policy.policy_id
+		LEFT JOIN grp_grp ON grp_grp.supergroup_id = grp.id
+		LEFT JOIN grp AS subgroup ON subgroup.id = grp_grp.subgroup_id
 		GROUP BY grp.id
 	`
 	groups := []GroupFromQuery{}
@@ -147,7 +163,10 @@ func (group *Group) createInDb(tx *sqlx.Tx, authzProvider sql.NullString) *Error
 		return newErrorResponse(msg, 409, &err)
 	}
 
-	return group.attachUsrAndPolicy(tx, groupID, authzProvider)
+	if errResponse := group.attachUsrAndPolicy(tx, groupID, authzProvider); errResponse != nil {
+		return errResponse
+	}
+	return group.attachSubgroups(tx, groupID)
 }
 
 func (group *Group) attachUsrAndPolicy(tx *sqlx.Tx, groupID int, authzProvider sql.NullString) *ErrorResponse {
@@ -257,7 +276,133 @@ func (group *Group) overwriteInDb(tx *sqlx.Tx, authzProvider sql.NullString) *Er
 		return newErrorResponse(msg, 500, &err)
 	}
 
-	return group.attachUsrAndPolicy(tx, groupID, authzProvider)
+	if errResponse := group.attachUsrAndPolicy(tx, groupID, authzProvider); errResponse != nil {
+		return errResponse
+	}
+	// Links to subgroups are replaced only when the request names them.
+	if group.Subgroups != nil {
+		_, err = tx.Exec("DELETE FROM grp_grp WHERE supergroup_id = $1", groupID)
+		if err != nil {
+			msg := fmt.Sprintf("failed to clear subgroups for %s", group.Name)
+			return newErrorResponse(msg, 500, &err)
+		}
+	}
+	return group.attachSubgroups(tx, groupID)
+}
+
+// attachSubgroups makes the groups named in `group.Subgroups` subgroups of this one. A link that would make a
+// cycle or a hierarchy that is too deep is refused (400), and so is a group that does not exist.
+func (group *Group) attachSubgroups(tx *sqlx.Tx, groupID int) *ErrorResponse {
+	if len(group.Subgroups) == 0 {
+		return nil
+	}
+	subgroups := []struct {
+		ID   int    `db:"id"`
+		Name string `db:"name"`
+	}{}
+	stmt, arg := selectInStmt("grp", "name", group.Subgroups)
+	if err := tx.Select(&subgroups, stmt, arg); err != nil {
+		msg := fmt.Sprintf("database call for subgroups failed: %s", err.Error())
+		return newErrorResponse(msg, 500, &err)
+	}
+	found := map[string]int{}
+	for _, subgroup := range subgroups {
+		found[subgroup.Name] = subgroup.ID
+	}
+	for _, name := range group.Subgroups {
+		subgroupID, ok := found[name]
+		if !ok {
+			msg := fmt.Sprintf("failed to add subgroups to group %s: group does not exist: %s", group.Name, name)
+			return newErrorResponse(msg, 400, nil)
+		}
+		_, err := tx.Exec(
+			"INSERT INTO grp_grp(supergroup_id, subgroup_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+			groupID,
+			subgroupID,
+		)
+		if err != nil {
+			return subgroupLinkError(err, group.Name, name)
+		}
+	}
+	return nil
+}
+
+// subgroupLinkError is the answer to a link the database refused: the hierarchy rules are the caller's
+// mistake (400); anything else is ours.
+func subgroupLinkError(err error, supergroup string, subgroup string) *ErrorResponse {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "23514" {
+		msg := fmt.Sprintf("failed to add group %s to group %s: %s", subgroup, supergroup, pqErr.Message)
+		return newErrorResponse(msg, 400, nil)
+	}
+	msg := fmt.Sprintf("failed to add group %s to group %s", subgroup, supergroup)
+	return newErrorResponse(msg, 500, &err)
+}
+
+// addSubgroup makes `subgroup` part of `supergroup`. Safe to repeat.
+func addSubgroup(db *sqlx.DB, supergroup string, subgroup string) *ErrorResponse {
+	tx, err := db.Beginx()
+	if err != nil {
+		msg := fmt.Sprintf("couldn't open database transaction: %s", err.Error())
+		return newErrorResponse(msg, 500, &err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ids := []struct {
+		ID   int    `db:"id"`
+		Name string `db:"name"`
+	}{}
+	if err := tx.Select(&ids, "SELECT id, name FROM grp WHERE name IN ($1, $2)", supergroup, subgroup); err != nil {
+		return newErrorResponse("group query failed", 500, &err)
+	}
+	found := map[string]int{}
+	for _, row := range ids {
+		found[row.Name] = row.ID
+	}
+	for _, name := range []string{supergroup, subgroup} {
+		if _, ok := found[name]; !ok {
+			msg := fmt.Sprintf("failed to add subgroup: group does not exist: %s", name)
+			return newErrorResponse(msg, 404, nil)
+		}
+	}
+	_, err = tx.Exec(
+		"INSERT INTO grp_grp(supergroup_id, subgroup_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+		found[supergroup],
+		found[subgroup],
+	)
+	if err != nil {
+		return subgroupLinkError(err, supergroup, subgroup)
+	}
+	if err := tx.Commit(); err != nil {
+		return newErrorResponse("failed to commit subgroup", 500, &err)
+	}
+	return nil
+}
+
+// removeSubgroup takes `subgroup` out of `supergroup`. Safe to repeat.
+func removeSubgroup(db *sqlx.DB, supergroup string, subgroup string) *ErrorResponse {
+	var existing int
+	err := db.Get(&existing, "SELECT count(*) FROM grp WHERE name IN ($1, $2)", supergroup, subgroup)
+	if err != nil {
+		return newErrorResponse("group query failed", 500, &err)
+	}
+	want := 2
+	if supergroup == subgroup {
+		want = 1
+	}
+	if existing < want {
+		return newErrorResponse("failed to remove subgroup: group does not exist", 404, nil)
+	}
+	_, err = db.Exec(
+		`DELETE FROM grp_grp
+		 WHERE supergroup_id = (SELECT id FROM grp WHERE name = $1)
+		 AND subgroup_id = (SELECT id FROM grp WHERE name = $2)`,
+		supergroup,
+		subgroup,
+	)
+	if err != nil {
+		return newErrorResponse("remove subgroup query failed", 500, &err)
+	}
+	return nil
 }
 
 func grantGroupPolicy(db *sqlx.DB, groupName string, policyName string, authzProvider sql.NullString) *ErrorResponse {

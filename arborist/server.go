@@ -179,6 +179,8 @@ func (server *Server) MakeRouter(out io.Writer) http.Handler {
 	router.Handle("/group/{groupName}", http.HandlerFunc(server.handleGroupDelete)).Methods("DELETE")
 	router.Handle("/group/{groupName}/user", http.HandlerFunc(server.parseJSON(server.handleGroupAddUser))).Methods("POST")
 	router.Handle("/group/{groupName}/user/{username}", http.HandlerFunc(server.handleGroupRemoveUser)).Methods("DELETE")
+	router.Handle("/group/{groupName}/subgroup/{subgroupName}", http.HandlerFunc(server.handleGroupAddSubgroup)).Methods("PUT")
+	router.Handle("/group/{groupName}/subgroup/{subgroupName}", http.HandlerFunc(server.handleGroupRemoveSubgroup)).Methods("DELETE")
 	router.Handle("/group/{groupName}/policy", http.HandlerFunc(server.parseJSON(server.handleGroupGrantPolicy))).Methods("POST")
 	router.Handle("/group/{groupName}/policy/{policyName}", http.HandlerFunc(server.handleGroupRevokePolicy)).Methods("DELETE")
 
@@ -1879,5 +1881,33 @@ func (server *Server) handleGroupRevokePolicy(w http.ResponseWriter, r *http.Req
 		_ = errResponse.write(w, r)
 		return
 	}
+	_ = jsonResponseFrom(nil, http.StatusNoContent).write(w, r)
+}
+
+// handleGroupAddSubgroup makes the group `subgroupName` part of the group `groupName`: the people in the
+// subgroup are in the group too.
+func (server *Server) handleGroupAddSubgroup(w http.ResponseWriter, r *http.Request) {
+	groupName := mux.Vars(r)["groupName"]
+	subgroupName := mux.Vars(r)["subgroupName"]
+	errResponse := addSubgroup(server.db, groupName, subgroupName)
+	if errResponse != nil {
+		errResponse.log.write(server.logger)
+		_ = errResponse.write(w, r)
+		return
+	}
+	server.logger.Info("added group %s to group %s", subgroupName, groupName)
+	_ = jsonResponseFrom(nil, http.StatusNoContent).write(w, r)
+}
+
+func (server *Server) handleGroupRemoveSubgroup(w http.ResponseWriter, r *http.Request) {
+	groupName := mux.Vars(r)["groupName"]
+	subgroupName := mux.Vars(r)["subgroupName"]
+	errResponse := removeSubgroup(server.db, groupName, subgroupName)
+	if errResponse != nil {
+		errResponse.log.write(server.logger)
+		_ = errResponse.write(w, r)
+		return
+	}
+	server.logger.Info("removed group %s from group %s", subgroupName, groupName)
 	_ = jsonResponseFrom(nil, http.StatusNoContent).write(w, r)
 }
