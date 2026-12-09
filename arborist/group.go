@@ -76,14 +76,18 @@ func groupWithName(db *sqlx.DB, name string) (*GroupFromQuery, error) {
 			grp.name,
 			array_remove(array_agg(DISTINCT LOWER(usr.name)), NULL) AS users,
 			array_remove(array_agg(DISTINCT policy.name), NULL) AS policies,
-			array_remove(array_agg(DISTINCT subgroup.name), NULL) AS subgroups
+			ARRAY(
+				SELECT subgroup.name
+				FROM grp_grp
+				JOIN grp AS subgroup ON subgroup.id = grp_grp.subgroup_id
+				WHERE grp_grp.supergroup_id = grp.id
+				ORDER BY subgroup.name
+			) AS subgroups
 		FROM grp
 		LEFT JOIN grp_policy ON grp_policy.grp_id = grp.id
 		LEFT JOIN policy ON policy.id = grp_policy.policy_id
 		LEFT JOIN usr_grp ON usr_grp.grp_id = grp.id
 		LEFT JOIN usr ON usr.id = usr_grp.usr_id
-		LEFT JOIN grp_grp ON grp_grp.supergroup_id = grp.id
-		LEFT JOIN grp AS subgroup ON subgroup.id = grp_grp.subgroup_id
 		WHERE grp.name = $1
 		GROUP BY grp.id
 		LIMIT 1
