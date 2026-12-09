@@ -20,7 +20,7 @@ type Group struct {
 	// Subgroups are the groups directly inside this one: their members are in this group too, so its
 	// policies reach them. Sent on create, they are the links to make; sent on overwrite, they replace the
 	// group's links; left out on overwrite, the links stay as they are.
-	Subgroups []string `json:"subgroups,omitempty"`
+	Subgroups []string `json:"subgroups"`
 }
 
 func (group *Group) UnmarshalJSON(data []byte) error {
