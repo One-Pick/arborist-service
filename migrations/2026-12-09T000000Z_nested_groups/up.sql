@@ -75,9 +75,11 @@ CREATE TRIGGER grp_grp_check
 -- of the membership it comes from, so access through a group that expired is gone (a person with another,
 -- unexpired way into the same group still has it: any row that has not expired counts).
 -- Queries use this where they used `usr_grp`: `JOIN usr_groups(usr.id) AS usr_grp ON TRUE`.
+-- It keeps the search path of the migration, so a caller with another one (a SECURITY DEFINER function of a
+-- consumer, for example) still finds Arborist's tables.
 CREATE OR REPLACE FUNCTION usr_groups(p_usr integer)
     RETURNS TABLE (usr_id integer, grp_id integer, expires_at timestamp with time zone, authz_provider varchar)
-    LANGUAGE sql STABLE AS
+    LANGUAGE sql STABLE SET search_path FROM CURRENT AS
 $$
     WITH RECURSIVE reach(grp_id, expires_at, authz_provider, depth) AS (
         SELECT ug.grp_id, ug.expires_at, ug.authz_provider, 0
